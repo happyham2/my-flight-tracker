@@ -1,0 +1,6 @@
+{
+  "name": "my-flight-tracker",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=18" }
+}

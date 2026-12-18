@@ -1,0 +1,17 @@
+{
+  "name": "내 비행기 찾기",
+  "short_name": "비행기 찾기",
+  "description": "편명을 넣으면 그 비행기가 지금 어디를 날고 있는지 위성 지도 위에서 보여줘요.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#04101f",
+  "theme_color": "#04101f",
+  "lang": "ko",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
