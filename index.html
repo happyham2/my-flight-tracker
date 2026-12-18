@@ -67,8 +67,8 @@ button:focus-visible{outline:3px solid var(--sky);outline-offset:2px}
 .stats div{background:rgba(255,255,255,.06);border-radius:12px;padding:10px}
 .stats b{display:block;font:800 22px/1.1 "Noto Sans KR",sans-serif}
 .stats small{color:var(--dim);font-size:13px}
-.view{display:flex;gap:8px;margin-top:14px}
-.view button{flex:1;min-height:44px;background:rgba(255,255,255,.1);color:var(--ink);font-size:15px}
+.view{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin-top:14px}
+.view button{min-height:44px;padding:0 4px;background:rgba(255,255,255,.1);color:var(--ink);font-size:14px;white-space:nowrap}
 .view button.on{background:var(--sky);color:#04203a}
 .note{margin-top:10px;font-size:13px;color:var(--dim);font-family:"Gowun Dodum",sans-serif}
 </style>
@@ -82,8 +82,9 @@ button:focus-visible{outline:3px solid var(--sky);outline-offset:2px}
   </div>
   <div class="view">
     <button id="vFollow" class="on">따라가기</button>
-    <button id="vSide">창밖 풍경</button>
-    <button id="vGlobe">지구 보기</button>
+    <button id="vLeft">왼쪽 창</button>
+    <button id="vRight">오른쪽 창</button>
+    <button id="vGlobe">지구</button>
   </div>
   <div class="note" id="note"></div>
 </section>
@@ -92,11 +93,24 @@ button:focus-visible{outline:3px solid var(--sky);outline-offset:2px}
 .plane{width:44px;height:44px;filter:drop-shadow(0 3px 6px rgba(0,0,0,.6))}
 .plane svg{width:100%;height:100%}
 .maplibregl-ctrl-attrib{font-size:11px}
+/* 비행기를 찾은 뒤에는 검색창을 작게 */
+.panel.compact{padding:10px 12px}
+.panel.compact h1,.panel.compact .sub,.panel.compact .recent{display:none}
+.panel.compact input{font-size:17px;padding:8px 12px}
+.panel.compact button[type=submit]{min-height:40px}
+.panel.compact .msg{margin-top:6px;font-size:13px}
+/* 풍경 크게 보기: 패널 숨기기 */
+.eye{position:fixed;right:16px;bottom:calc(56px + env(safe-area-inset-bottom));z-index:7;width:52px;height:52px;border-radius:50%;padding:0;background:var(--glass);color:var(--ink);border:1px solid var(--line);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);font-size:22px;display:none}
+.eye.on{display:block}
+body.clean .panel,body.clean .card{display:none!important}
+body.clean .eye{background:var(--sun);color:#1b1300}
 .maplibregl-ctrl-bottom-right{z-index:6}
 @media(max-width:600px){.maplibregl-ctrl-top-right{display:none}}
 .panel{top:calc(20px + env(safe-area-inset-top))}.card{bottom:calc(16px + env(safe-area-inset-bottom))}
 @media(max-width:600px){.panel{top:calc(10px + env(safe-area-inset-top));padding:14px}.panel h1{font-size:22px}.sub{display:none}.card{left:10px;bottom:calc(10px + env(safe-area-inset-bottom));padding:14px}.fn{font-size:26px}.stats b{font-size:18px}}
 </style>
+
+<button class="eye" id="eye" type="button" aria-label="풍경 크게 보기" title="풍경 크게 보기">⤢</button>
 
 <script src="https://unpkg.com/maplibre-gl@5.6.0/dist/maplibre-gl.js"></script>
 <script>
@@ -176,7 +190,6 @@ function show(a){
   $('spd').textContent=a.gs!=null?`${Math.round(a.gs*1.852)}km/h`:'-';
   $('dir').textContent=compass(trk);
   $('dirDeg').textContent=`방향 ${Math.round(trk)}°`;
-  $('note').textContent=altFt!=null&&!ground?`약 ${(altFt*0.3048/1000).toFixed(1)}km 높이에서 내려다보는 풍경이에요.`:'';
 
   if(!marker){
     const el=document.createElement('div');el.className='plane';
@@ -187,27 +200,59 @@ function show(a){
   trail.push([lon,lat]);
   const src=map.getSource('trail');
   if(src) src.setData({type:'Feature',geometry:{type:'LineString',coordinates:trail.length>1?trail:[[lon,lat],[lon,lat]]}});
-  camera(lon,lat,trk,first);first=false;
+  camera(lon,lat,trk,first);
+  if(first){ $('panel').classList.add('compact'); $('eye').classList.add('on'); note(); }
+  first=false;
 }
 
+// ── 카메라 ──
+// 보기 버튼을 누르거나 처음 찾았을 때만 정해진 각도로 이동하고,
+// 그 뒤로는 사용자가 맞춘 확대·기울기·회전을 그대로 두고 비행기 위치만 따라가요.
+const PRESET={
+  follow:{zoom:7,pitch:60,side:0},
+  left:{zoom:8,pitch:72,side:-90},   // 진행 방향의 왼쪽을 바라봄
+  right:{zoom:8,pitch:72,side:90},   // 진행 방향의 오른쪽을 바라봄
+  globe:{zoom:2.2,pitch:0}
+};
+let bearingOffset=0;   // 사용자가 돌린 만큼 (프리셋 방향 대비)
+let lastTrk=0;
+let tracking=true;     // 지도를 손으로 끌면 false → 보기 버튼으로 다시 켜짐
+let touching=false;    // 손가락/마우스로 조작 중이면 자동 이동을 잠시 멈춤
+const baseBearing=trk=>mode==='globe'?0:(trk+PRESET[mode].side+360)%360;
+
 function camera(lon,lat,trk,fly){
-  if(mode==='globe'){ if(fly) map.flyTo({center:[lon,lat],zoom:2.2,pitch:0,bearing:0,duration:2500}); return; }
-  const o=mode==='side'
-    ?{center:[lon,lat],zoom:8,pitch:72,bearing:(trk+90)%360}
-    :{center:[lon,lat],zoom:7,pitch:60,bearing:trk};
-  fly?map.flyTo({...o,duration:4000,essential:true}):map.easeTo({...o,duration:2000});
+  lastTrk=trk;
+  if(fly){
+    bearingOffset=0; tracking=true;
+    const p=PRESET[mode];
+    map.flyTo({center:[lon,lat],zoom:p.zoom,pitch:p.pitch,bearing:baseBearing(trk),duration:mode==='globe'?2500:4000,essential:true});
+    return;
+  }
+  if(!tracking||touching||map.isMoving()) return;
+  const o={center:[lon,lat],duration:1500};
+  if(mode!=='globe') o.bearing=(baseBearing(trk)+bearingOffset+360)%360;
+  map.easeTo(o);
 }
 function setMode(m){
   mode=m;
-  for(const [id,k] of [['vFollow','follow'],['vSide','side'],['vGlobe','globe']]) $(id).classList.toggle('on',k===m);
+  for(const [id,k] of [['vFollow','follow'],['vLeft','left'],['vRight','right'],['vGlobe','globe']]) $(id).classList.toggle('on',k===m);
   if(!marker) return;
-  const p=marker.getLngLat(),r=marker.getRotation();
-  if(m==='globe') map.flyTo({center:[p.lng,p.lat],zoom:2.2,pitch:0,bearing:0,duration:2500});
-  else camera(p.lng,p.lat,r,true);
+  const p=marker.getLngLat();
+  camera(p.lng,p.lat,lastTrk,true);
+  note();
 }
 $('vFollow').onclick=()=>setMode('follow');
-$('vSide').onclick=()=>setMode('side');
+$('vLeft').onclick=()=>setMode('left');
+$('vRight').onclick=()=>setMode('right');
 $('vGlobe').onclick=()=>setMode('globe');
+
+function note(extra){
+  const msg={follow:'비행기 뒤에서 따라가고 있어요.',left:'왼쪽 창가 자리에서 보는 풍경이에요.',right:'오른쪽 창가 자리에서 보는 풍경이에요.',globe:'지구에서 지금 어디쯤인지 보여줘요.'}[mode];
+  $('note').textContent=extra||(tracking?msg+' 두 손가락으로 확대·회전해도 그대로 유지돼요.':'지도를 직접 움직였어요. 보기 버튼을 누르면 다시 비행기를 따라가요.');
+}
+
+// 풍경 크게 보기 (패널 숨기기)
+$('eye').onclick=()=>{const c=document.body.classList.toggle('clean');$('eye').textContent=c?'ⓘ':'⤢';$('eye').setAttribute('aria-label',c?'정보 다시 보기':'풍경 크게 보기');};
 
 const compass=d=>['북','북동','동','남동','남','남서','서','북서'][Math.round(((d%360)+360)%360/45)%8];
 function say(t,err){const m=$('msg');m.textContent=t;m.classList.toggle('err',!!err);}
@@ -221,9 +266,13 @@ function drawRecent(){
 }
 $('f').addEventListener('submit',e=>{e.preventDefault();search($('q').value);});
 
+// 지명은 한국어 이름이 있으면 한국어로, 없으면 현지 이름으로
+const LABEL=['coalesce',['get','name:ko'],['get','name']];
+
 // 지도: 위성사진 + 지형 + 지구본
 map=new maplibregl.Map({
   container:'map',
+  localIdeographFontFamily:"'Noto Sans KR','Apple SD Gothic Neo','Malgun Gothic',sans-serif",
   center:[127.5,37],zoom:1.6,pitch:0,maxPitch:85,
   attributionControl:{compact:true},
   style:{
@@ -231,22 +280,58 @@ map=new maplibregl.Map({
     projection:{type:'globe'},
     sources:{
       sat:{type:'raster',tiles:['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],tileSize:256,maxzoom:18,attribution:'위성사진 © Esri, Maxar, Earthstar Geographics'},
-      lbl:{type:'raster',tiles:['https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'],tileSize:256,maxzoom:18},
+      osm:{type:'vector',url:'https://tiles.openfreemap.org/planet'},
       dem:{type:'raster-dem',tiles:['https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png'],encoding:'terrarium',tileSize:256,maxzoom:13,attribution:'지형 © Mapzen, AWS Terrain Tiles'},
       trail:{type:'geojson',data:{type:'Feature',geometry:{type:'LineString',coordinates:[]}}}
     },
     layers:[
       {id:'sat',type:'raster',source:'sat'},
       {id:'hill',type:'hillshade',source:'dem',paint:{'hillshade-exaggeration':.25,'hillshade-shadow-color':'#000'}},
-      {id:'lbl',type:'raster',source:'lbl',paint:{'raster-opacity':.85}},
+      // 나라 경계선
+      {id:'border',type:'line',source:'osm','source-layer':'boundary',
+       filter:['all',['==',['get','admin_level'],2],['!=',['get','maritime'],1]],
+       paint:{'line-color':'rgba(255,255,255,.55)','line-width':['interpolate',['linear'],['zoom'],2,.6,8,1.4],'line-dasharray':[3,2]}},
       {id:'trail-glow',type:'line',source:'trail',paint:{'line-color':'#ffc94a','line-width':8,'line-opacity':.25,'line-blur':4}},
-      {id:'trail',type:'line',source:'trail',paint:{'line-color':'#ffe08a','line-width':3,'line-dasharray':[2,1.5]}}
+      {id:'trail',type:'line',source:'trail',paint:{'line-color':'#ffe08a','line-width':3,'line-dasharray':[2,1.5]}},
+      // 바다 이름
+      {id:'sea',type:'symbol',source:'osm','source-layer':'water_name',
+       filter:['match',['get','class'],['ocean','sea'],true,false],
+       layout:{'text-field':LABEL,'text-font':['Noto Sans Italic'],'text-size':['interpolate',['linear'],['zoom'],2,11,8,16],'text-letter-spacing':.1,'text-max-width':8,
+               'text-pitch-alignment':'viewport','text-rotation-alignment':'viewport'},
+       paint:{'text-color':'#cdeeff','text-halo-color':'rgba(0,30,60,.8)','text-halo-width':1.4}},
+      // 도시·마을 이름 (화면을 향해 똑바로 세움)
+      {id:'town',type:'symbol',source:'osm','source-layer':'place',minzoom:7,
+       filter:['match',['get','class'],['town'],true,false],
+       layout:{'text-field':LABEL,'text-font':['Noto Sans Regular'],'text-size':13,
+               'text-pitch-alignment':'viewport','text-rotation-alignment':'viewport','text-variable-anchor':['top','bottom','left','right'],'text-radial-offset':.4},
+       paint:{'text-color':'#ffffff','text-halo-color':'rgba(0,0,0,.75)','text-halo-width':1.6}},
+      {id:'city',type:'symbol',source:'osm','source-layer':'place',minzoom:3,
+       filter:['match',['get','class'],['city'],true,false],
+       layout:{'text-field':LABEL,'text-font':['Noto Sans Bold'],'text-size':['interpolate',['linear'],['zoom'],3,11,8,17],
+               'symbol-sort-key':['get','rank'],
+               'text-pitch-alignment':'viewport','text-rotation-alignment':'viewport','text-variable-anchor':['top','bottom','left','right'],'text-radial-offset':.4},
+       paint:{'text-color':'#ffffff','text-halo-color':'rgba(0,0,0,.8)','text-halo-width':1.8}},
+      {id:'country',type:'symbol',source:'osm','source-layer':'place',maxzoom:7,
+       filter:['match',['get','class'],['country'],true,false],
+       layout:{'text-field':LABEL,'text-font':['Noto Sans Bold'],'text-size':['interpolate',['linear'],['zoom'],1,11,6,18],'text-transform':'uppercase','text-max-width':7,
+               'text-pitch-alignment':'viewport','text-rotation-alignment':'viewport'},
+       paint:{'text-color':'#ffe7a3','text-halo-color':'rgba(0,0,0,.85)','text-halo-width':1.8}}
     ],
+    glyphs:'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf',
     sky:{'sky-color':'#5ec8ff','horizon-color':'#cfefff','fog-color':'#bfe6ff','sky-horizon-blend':.6,'horizon-fog-blend':.6,'fog-ground-blend':.4,'atmosphere-blend':['interpolate',['linear'],['zoom'],0,1,6,.6,9,0]}
   }
 });
 map.addControl(new maplibregl.NavigationControl({visualizePitch:true}),'top-right');
 map.on('load',()=>{try{map.setTerrain({source:'dem',exaggeration:1.6});}catch(e){}});
+
+// 사용자가 지도를 만질 때: 확대·기울기·회전은 기억하고, 끌어서 옮기면 따라가기를 잠시 멈춤
+const cv=map.getCanvasContainer();
+for(const ev of ['pointerdown','touchstart','wheel']) cv.addEventListener(ev,()=>{touching=true;},{passive:true});
+for(const ev of ['pointerup','pointercancel','touchend','touchcancel']) cv.addEventListener(ev,()=>{setTimeout(()=>{touching=false;},300);},{passive:true});
+cv.addEventListener('wheel',()=>{clearTimeout(cv._w);cv._w=setTimeout(()=>{touching=false;},600);},{passive:true});
+map.on('dragstart',e=>{ if(e.originalEvent && marker){ tracking=false; note(); } });
+map.on('rotateend',e=>{ if(e.originalEvent && mode!=='globe') bearingOffset=map.getBearing()-baseBearing(lastTrk); });
+$('q').addEventListener('focus',()=>$('panel').classList.remove('compact'));
 
 drawRecent();
 if('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(()=>{});
